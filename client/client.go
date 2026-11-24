@@ -16,41 +16,20 @@ import (
 	"github.com/pkg/errors"
 )
 
-const (
-	maxRetries          = 20 // Increased for better rate limit handling
-	rateLimitMaxRetries = 25 // Extra retries specifically for 429s
-)
+const maxRetries = 20
 
 func attentiveBackoff(min, max time.Duration, attemptNum int, resp *http.Response) time.Duration {
-	// Retry for rate limits and server errors.
 	if resp != nil && resp.StatusCode == http.StatusTooManyRequests {
-		// Always calculate our aggressive backoff first
 		backoffDuration := rateLimitBackoff(attemptNum)
-
-		// Check for a 'Retry-After' header and use the maximum of that and our backoff
-		retryAfter := resp.Header.Get("Retry-After")
-		if retryAfter != "" {
-			retryAfterDate, err := time.Parse(time.RFC1123, retryAfter)
-			if err != nil {
-				// If we can't parse the Retry-After, use our backoff
-				jitter := time.Duration(float64(backoffDuration) * 0.25 * (rand.Float64()*2 - 1))
-				return backoffDuration + jitter
-			}
-
-			timeToWait := time.Until(retryAfterDate)
-
-			// Use the maximum of server's Retry-After and our aggressive backoff
-			if timeToWait > backoffDuration {
-				return timeToWait
-			}
-		}
-
-		// Use our aggressive exponential backoff (either no header or backoff is longer)
-		// Since this typically runs on daily cron, we can afford longer waits
 		jitter := time.Duration(float64(backoffDuration) * 0.25 * (rand.Float64()*2 - 1))
-		return backoffDuration + jitter
+		fallback := backoffDuration + jitter
+
+		// DefaultBackoff honours a Retry-After header given as seconds or as an HTTP date.
+		// Passing the fallback as both min and max makes it return the fallback when the
+		// header is missing or can't be parsed.
+		return retryablehttp.DefaultBackoff(fallback, fallback, attemptNum, resp)
 	}
-	// otherwise use the default backoff
+
 	return retryablehttp.DefaultBackoff(min, max, attemptNum, resp)
 }
 
