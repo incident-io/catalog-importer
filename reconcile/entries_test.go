@@ -628,36 +628,34 @@ var _ = Describe("Entries", func() {
 
 	Describe("bulk endpoints", func() {
 		var (
-			bulkCreateBatches  [][]client.CatalogCreateEntryPayloadV3
+			bulkUpsertBatches  [][]client.CatalogCreateEntryPayloadV3
 			bulkArchiveBatches [][]string
 			failExternalIDs    map[string]bool
 			failEntryIDs       map[string]bool
-			bulkCreateErr      error
+			bulkUpsertErr      error
 			bulkArchiveErr     error
 		)
 		BeforeEach(func() {
-			bulkCreateBatches = nil
+			bulkUpsertBatches = nil
 			bulkArchiveBatches = nil
 			failExternalIDs = map[string]bool{}
 			failEntryIDs = map[string]bool{}
-			bulkCreateErr = nil
+			bulkUpsertErr = nil
 			bulkArchiveErr = nil
 
-			mockClient.BulkCreate = func(ctx context.Context, catalogTypeID string, payloads []client.CatalogCreateEntryPayloadV3) ([]client.CatalogEntryV3, error) {
-				if bulkCreateErr != nil {
-					return nil, bulkCreateErr
+			mockClient.BulkUpsert = func(ctx context.Context, catalogTypeID string, payloads []client.CatalogCreateEntryPayloadV3) error {
+				if bulkUpsertErr != nil {
+					return bulkUpsertErr
 				}
 
-				bulkCreateBatches = append(bulkCreateBatches, payloads)
+				bulkUpsertBatches = append(bulkUpsertBatches, payloads)
 				for _, payload := range payloads {
 					if failExternalIDs[*payload.ExternalId] {
-						return nil, &client.HTTPError{StatusCode: 422, Body: `{"errors":[{"code":"invalid_value","message":"an entry with this external ID already exists"}]}`}
+						return &client.HTTPError{StatusCode: 422, Body: `{"errors":[{"code":"invalid_value","message":"an entry with this external ID already exists"}]}`}
 					}
 				}
 
-				return lo.Map(payloads, func(payload client.CatalogCreateEntryPayloadV3, _ int) client.CatalogEntryV3 {
-					return client.CatalogEntryV3{Id: "entry-" + *payload.ExternalId}
-				}), nil
+				return nil
 			}
 			mockClient.BulkArchive = func(ctx context.Context, catalogTypeID string, entries []client.CatalogEntryV3) error {
 				if bulkArchiveErr != nil {
@@ -700,10 +698,10 @@ var _ = Describe("Entries", func() {
 			mustReconcile()
 
 			Expect(createdEntries).To(BeEmpty())
-			Expect(bulkCreateBatches).To(HaveLen(2))
-			Expect(bulkCreateBatches[0]).To(HaveLen(250))
-			Expect(bulkCreateBatches[1]).To(HaveLen(50))
-			Expect(bulkCreateBatches[0][0]).To(Equal(client.CatalogCreateEntryPayloadV3{
+			Expect(bulkUpsertBatches).To(HaveLen(2))
+			Expect(bulkUpsertBatches[0]).To(HaveLen(250))
+			Expect(bulkUpsertBatches[1]).To(HaveLen(50))
+			Expect(bulkUpsertBatches[0][0]).To(Equal(client.CatalogCreateEntryPayloadV3{
 				CatalogTypeId: "type-123",
 				Name:          "Entry 0",
 				Rank:          lo.ToPtr(int32(0)),
@@ -740,8 +738,8 @@ var _ = Describe("Entries", func() {
 				Expect(err).To(MatchError(ContainSubstring("unable to create catalog entry with external_id=ext-3, got error: external ID conflict")))
 				Expect(err).NotTo(MatchError(ContainSubstring("external_id=ext-4,")))
 				Expect(createdEntries).To(HaveLen(249))
-				Expect(bulkCreateBatches).To(HaveLen(2))
-				Expect(bulkCreateBatches[1]).To(HaveLen(50))
+				Expect(bulkUpsertBatches).To(HaveLen(2))
+				Expect(bulkUpsertBatches[1]).To(HaveLen(50))
 			})
 		})
 
@@ -761,7 +759,7 @@ var _ = Describe("Entries", func() {
 
 		When("a whole batch fails", func() {
 			BeforeEach(func() {
-				bulkCreateErr = &client.HTTPError{StatusCode: 500, Body: "boom"}
+				bulkUpsertErr = &client.HTTPError{StatusCode: 500, Body: "boom"}
 			})
 
 			It("reports a failure for every entry in the batch", func() {
@@ -772,9 +770,22 @@ var _ = Describe("Entries", func() {
 			})
 		})
 
+		When("the API key can't update entries", func() {
+			BeforeEach(func() {
+				bulkUpsertErr = &client.HTTPError{StatusCode: 403, Body: "forbidden"}
+			})
+
+			It("creates entries one at a time", func() {
+				mustReconcile()
+
+				Expect(createdEntries).To(HaveLen(300))
+				Expect(deletedEntries).To(BeEmpty())
+			})
+		})
+
 		When("the API doesn't have the bulk endpoints", func() {
 			BeforeEach(func() {
-				bulkCreateErr = &client.HTTPError{StatusCode: 404, Body: "not found"}
+				bulkUpsertErr = &client.HTTPError{StatusCode: 404, Body: "not found"}
 				bulkArchiveErr = &client.HTTPError{StatusCode: 404, Body: "not found"}
 			})
 
