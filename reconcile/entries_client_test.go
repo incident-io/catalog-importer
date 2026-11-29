@@ -84,36 +84,31 @@ var _ = Describe("EntriesClientFromClient", func() {
 		})
 	})
 
-	Describe("BulkCreate", func() {
-		var requested client.CatalogBulkCreateEntriesPayloadV3
+	Describe("BulkUpsert", func() {
+		var requested client.CatalogBulkUpsertEntriesPayloadV3
 		BeforeEach(func() {
 			handler = func(w http.ResponseWriter, r *http.Request) {
 				defer GinkgoRecover()
-				Expect(r.URL.Path).To(Equal("/v3/catalog_entries/actions/bulk_create"))
+				Expect(r.URL.Path).To(Equal("/v3/catalog_entries/actions/bulk_upsert"))
 				Expect(json.NewDecoder(r.Body).Decode(&requested)).To(Succeed())
 
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusCreated)
-				Expect(json.NewEncoder(w).Encode(client.CatalogBulkCreateEntriesResultV3{
-					CatalogEntries: []client.CatalogEntryV3{{Id: "entry-a"}, {Id: "entry-b"}},
-				})).To(Succeed())
+				w.WriteHeader(http.StatusNoContent)
 			}
 		})
 
-		It("returns the created entries", func() {
-			created, err := entries.BulkCreate(context.Background(), "type-123", []client.CatalogCreateEntryPayloadV3{
+		It("sends the entries", func() {
+			err := entries.BulkUpsert(context.Background(), "type-123", []client.CatalogCreateEntryPayloadV3{
 				{CatalogTypeId: "type-123", Name: "A", ExternalId: lo.ToPtr("a"), Rank: lo.ToPtr(int32(3)), Aliases: lo.ToPtr([]string{"alias-a"})},
 				{CatalogTypeId: "type-123", Name: "B", ExternalId: lo.ToPtr("b")},
 			})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(requested).To(Equal(client.CatalogBulkCreateEntriesPayloadV3{
+			Expect(requested).To(Equal(client.CatalogBulkUpsertEntriesPayloadV3{
 				CatalogTypeId: "type-123",
-				Entries: []client.BulkCreateEntryPayloadV3{
+				Entries: []client.BulkUpsertEntryPayloadV3{
 					{Name: "A", ExternalId: "a", Rank: lo.ToPtr(int32(3)), Aliases: lo.ToPtr([]string{"alias-a"})},
 					{Name: "B", ExternalId: "b"},
 				},
 			}))
-			Expect(lo.Map(created, func(entry client.CatalogEntryV3, _ int) string { return entry.Id })).To(Equal([]string{"entry-a", "entry-b"}))
 		})
 
 		It("retries the whole batch on a 409", func() {
@@ -128,10 +123,9 @@ var _ = Describe("EntriesClientFromClient", func() {
 				inner(w, r)
 			}
 
-			created, err := entries.BulkCreate(context.Background(), "type-123", []client.CatalogCreateEntryPayloadV3{{Name: "A", ExternalId: lo.ToPtr("a")}})
+			err := entries.BulkUpsert(context.Background(), "type-123", []client.CatalogCreateEntryPayloadV3{{Name: "A", ExternalId: lo.ToPtr("a")}})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(requests).To(Equal(2))
-			Expect(created).To(HaveLen(2))
 		})
 
 		It("returns a 422 as an HTTPError", func() {
@@ -139,7 +133,7 @@ var _ = Describe("EntriesClientFromClient", func() {
 				w.WriteHeader(http.StatusUnprocessableEntity)
 			}
 
-			_, err := entries.BulkCreate(context.Background(), "type-123", []client.CatalogCreateEntryPayloadV3{{Name: "A", ExternalId: lo.ToPtr("a")}})
+			err := entries.BulkUpsert(context.Background(), "type-123", []client.CatalogCreateEntryPayloadV3{{Name: "A", ExternalId: lo.ToPtr("a")}})
 			Expect(client.HasStatus(err, http.StatusUnprocessableEntity)).To(BeTrue())
 		})
 	})

@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	bulkCreateBatchSize  = 250
+	bulkUpsertBatchSize  = 250
 	bulkArchiveBatchSize = 250
 	bulkUpdateBatchSize  = 250
 )
@@ -28,10 +28,10 @@ type EntriesClient struct {
 	Create     func(ctx context.Context, payload client.CatalogCreateEntryPayloadV3) (*client.CatalogEntryV3, error)
 	BulkUpdate func(ctx context.Context, catalogTypeID string, entries []client.PartialEntryPayloadV3, updateAttributes *[]string) error
 
-	// BulkCreate creates every entry, or none of them, returning the entries in the same order
-	// as the payloads. If it is nil, or returns an error that satisfies client.IsNotFound (an
-	// API without the endpoint), we fall back to calling Create for each entry.
-	BulkCreate func(ctx context.Context, catalogTypeID string, payloads []client.CatalogCreateEntryPayloadV3) ([]client.CatalogEntryV3, error)
+	// BulkUpsert creates entries, or updates (and unarchives) those whose external ID already
+	// exists, writing every entry or none of them. If it is nil, or returns an error that
+	// satisfies client.IsNotFound (an API without the endpoint), we call Create for each entry.
+	BulkUpsert func(ctx context.Context, catalogTypeID string, payloads []client.CatalogCreateEntryPayloadV3) error
 	// BulkArchive archives every entry, or none of them, skipping any that are already gone.
 	// If it is nil, or returns an error that satisfies client.IsNotFound, we fall back to
 	// calling Delete for each entry.
@@ -79,11 +79,11 @@ func EntriesClientFromClient(cl *client.ClientWithResponses) EntriesClient {
 			})
 			return err
 		},
-		BulkCreate: func(ctx context.Context, catalogTypeID string, payloads []client.CatalogCreateEntryPayloadV3) ([]client.CatalogEntryV3, error) {
-			result, err := cl.CatalogV3BulkCreateEntriesWithResponse(ctx, client.CatalogBulkCreateEntriesPayloadV3{
+		BulkUpsert: func(ctx context.Context, catalogTypeID string, payloads []client.CatalogCreateEntryPayloadV3) error {
+			result, err := cl.CatalogV3BulkUpsertEntriesWithResponse(ctx, client.CatalogBulkUpsertEntriesPayloadV3{
 				CatalogTypeId: catalogTypeID,
-				Entries: lo.Map(payloads, func(payload client.CatalogCreateEntryPayloadV3, _ int) client.BulkCreateEntryPayloadV3 {
-					return client.BulkCreateEntryPayloadV3{
+				Entries: lo.Map(payloads, func(payload client.CatalogCreateEntryPayloadV3, _ int) client.BulkUpsertEntryPayloadV3 {
+					return client.BulkUpsertEntryPayloadV3{
 						ExternalId:      lo.FromPtr(payload.ExternalId),
 						Name:            payload.Name,
 						Rank:            payload.Rank,
@@ -93,13 +93,13 @@ func EntriesClientFromClient(cl *client.ClientWithResponses) EntriesClient {
 				}),
 			})
 			if err != nil {
-				return nil, err
+				return err
 			}
-			if result.JSON201 == nil {
-				return nil, errors.Errorf("unexpected nil 201 response. Status Code: %d", result.HTTPResponse.StatusCode)
+			if result.StatusCode() != http.StatusNoContent {
+				return errors.Errorf("unexpected response. Status Code: %d", result.StatusCode())
 			}
 
-			return result.JSON201.CatalogEntries, nil
+			return nil
 		},
 		BulkArchive: func(ctx context.Context, catalogTypeID string, entries []client.CatalogEntryV3) error {
 			result, err := cl.CatalogV3BulkArchiveEntriesWithResponse(ctx, client.CatalogBulkArchiveEntriesPayloadV3{
@@ -378,41 +378,40 @@ func deleteEntriesOneByOne(ctx context.Context, logger kitlog.Logger, cl Entries
 	return p.Wait()
 }
 
-// createEntries creates entries in batches through BulkCreate, falling back to one Create
-// per entry if the API doesn't support bulk creating.
+// createEntries creates entries in batches through BulkUpsert, falling back to one Create
+// per entry if the API doesn't support bulk upserting.
 func createEntries(ctx context.Context, logger kitlog.Logger, cl EntriesClient, catalogTypeID string, payloads []client.CatalogCreateEntryPayloadV3, onProgress func()) error {
-	if cl.BulkCreate == nil {
+	if cl.BulkUpsert == nil {
 		return createEntriesOneByOne(ctx, logger, cl, payloads, onProgress)
 	}
 
 	errs := []error{}
-	for start := 0; start < len(payloads); start += bulkCreateBatchSize {
-		batch := payloads[start:min(start+bulkCreateBatchSize, len(payloads))]
+	for start := 0; start < len(payloads); start += bulkUpsertBatchSize {
+		batch := payloads[start:min(start+bulkUpsertBatchSize, len(payloads))]
 
-		logger.Log("msg", fmt.Sprintf("bulk creating %d catalog entries", len(batch)))
-		entries, err := cl.BulkCreate(ctx, catalogTypeID, batch)
-		if client.IsNotFound(err) {
-			logger.Log("msg", "bulk create endpoint not found, falling back to creating entries one at a time")
+		logger.Log("msg", fmt.Sprintf("bulk upserting %d catalog entries", len(batch)))
+		err := cl.BulkUpsert(ctx, catalogTypeID, batch)
+		// Bulk upsert needs the catalog_entries.update scope as well as create, so a key that
+		// can only create gets a 403 and must create entries one at a time.
+		if client.IsNotFound(err) || client.HasStatus(err, http.StatusForbidden) {
+			logger.Log("msg", "can't bulk upsert entries, falling back to creating entries one at a time", "error", err)
 			errs = append(errs, createEntriesOneByOne(ctx, logger, cl, payloads[start:], onProgress))
 			break
 		}
-		// A bulk create is all or nothing, so one invalid entry fails the whole batch. Create
+		// A bulk upsert is all or nothing, so one invalid entry fails the whole batch. Create
 		// this batch one entry at a time instead, to create the others and report that entry.
 		if client.HasStatus(err, http.StatusUnprocessableEntity) {
-			logger.Log("msg", "bulk create failed validation, creating this batch one entry at a time", "error", err)
+			logger.Log("msg", "bulk upsert failed validation, creating this batch one entry at a time", "error", err)
 			errs = append(errs, createEntriesOneByOne(ctx, logger, cl, batch, onProgress))
 			continue
 		}
-		if err == nil && len(entries) != len(batch) {
-			err = errors.Errorf("expected %d created entries, got %d", len(batch), len(entries))
-		}
 
-		for idx, payload := range batch {
+		for _, payload := range batch {
 			externalID := lo.FromPtr(payload.ExternalId)
 			if err != nil {
 				errs = append(errs, errors.Wrap(err, fmt.Sprintf("unable to create catalog entry with external_id=%s, got error", externalID)))
 			} else {
-				logger.Log("msg", "created catalog entry", "external_id", externalID, "entry_id", entries[idx].Id)
+				logger.Log("msg", "created catalog entry", "external_id", externalID)
 			}
 
 			if onProgress != nil {
