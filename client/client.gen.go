@@ -45298,7 +45298,7 @@ type ClientInterface interface {
 	//
 	// Create or update up to 250 entries of one catalog type in a single request, matching them to existing entries by external_id.
 	//
-	// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
+	// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Restoring an archived entry needs permission to set every attribute of the type, such as team membership. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
 	//
 	// Either every entry is written, or none are. If any entry can't be written, for example because two entries share an external_id or it sets an attribute you can't change, the request fails with a validation error that names the entry by its index and external_id.
 	//
@@ -45311,7 +45311,7 @@ type ClientInterface interface {
 	//
 	// Create or update up to 250 entries of one catalog type in a single request, matching them to existing entries by external_id.
 	//
-	// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
+	// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Restoring an archived entry needs permission to set every attribute of the type, such as team membership. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
 	//
 	// Either every entry is written, or none are. If any entry can't be written, for example because two entries share an external_id or it sets an attribute you can't change, the request fails with a validation error that names the entry by its index and external_id.
 	//
@@ -57830,7 +57830,7 @@ func (c *Client) CatalogV3BulkUpdateEntries(ctx context.Context, body CatalogV3B
 //
 // Create or update up to 250 entries of one catalog type in a single request, matching them to existing entries by external_id.
 //
-// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
+// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Restoring an archived entry needs permission to set every attribute of the type, such as team membership. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
 //
 // Either every entry is written, or none are. If any entry can't be written, for example because two entries share an external_id or it sets an attribute you can't change, the request fails with a validation error that names the entry by its index and external_id.
 //
@@ -57853,7 +57853,7 @@ func (c *Client) CatalogV3BulkUpsertEntriesWithBody(ctx context.Context, content
 //
 // Create or update up to 250 entries of one catalog type in a single request, matching them to existing entries by external_id.
 //
-// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
+// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Restoring an archived entry needs permission to set every attribute of the type, such as team membership. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
 //
 // Either every entry is written, or none are. If any entry can't be written, for example because two entries share an external_id or it sets an attribute you can't change, the request fails with a validation error that names the entry by its index and external_id.
 //
@@ -87168,7 +87168,7 @@ type ClientWithResponsesInterface interface {
 	//
 	// Create or update up to 250 entries of one catalog type in a single request, matching them to existing entries by external_id.
 	//
-	// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
+	// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Restoring an archived entry needs permission to set every attribute of the type, such as team membership. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
 	//
 	// Either every entry is written, or none are. If any entry can't be written, for example because two entries share an external_id or it sets an attribute you can't change, the request fails with a validation error that names the entry by its index and external_id.
 	//
@@ -87181,7 +87181,7 @@ type ClientWithResponsesInterface interface {
 	//
 	// Create or update up to 250 entries of one catalog type in a single request, matching them to existing entries by external_id.
 	//
-	// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
+	// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Restoring an archived entry needs permission to set every attribute of the type, such as team membership. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
 	//
 	// Either every entry is written, or none are. If any entry can't be written, for example because two entries share an external_id or it sets an attribute you can't change, the request fails with a validation error that names the entry by its index and external_id.
 	//
@@ -155761,7 +155761,7 @@ func (c *ClientWithResponses) CatalogV3BulkUpdateEntriesWithResponse(ctx context
 //
 // Create or update up to 250 entries of one catalog type in a single request, matching them to existing entries by external_id.
 //
-// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
+// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Restoring an archived entry needs permission to set every attribute of the type, such as team membership. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
 //
 // Either every entry is written, or none are. If any entry can't be written, for example because two entries share an external_id or it sets an attribute you can't change, the request fails with a validation error that names the entry by its index and external_id.
 //
@@ -155780,7 +155780,7 @@ func (c *ClientWithResponses) CatalogV3BulkUpsertEntriesWithBodyWithResponse(ctx
 //
 // Create or update up to 250 entries of one catalog type in a single request, matching them to existing entries by external_id.
 //
-// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
+// An entry whose external_id matches an existing entry of the type, including an archived one, updates that entry and unarchives it. Restoring an archived entry needs permission to set every attribute of the type, such as team membership. Any other entry is created. Updates replace the entry's name and attribute values, but keep its existing aliases and rank when you omit them.
 //
 // Either every entry is written, or none are. If any entry can't be written, for example because two entries share an external_id or it sets an attribute you can't change, the request fails with a validation error that names the entry by its index and external_id.
 //
