@@ -331,10 +331,11 @@ func deleteEntries(ctx context.Context, logger kitlog.Logger, cl EntriesClient, 
 			errs = append(errs, deleteEntriesOneByOne(ctx, logger, cl, entries[start:], onProgress))
 			break
 		}
-		// The whole batch fails if any entry sets an attribute we can't clear, so retry it
+		// A bulk archive is all or nothing. It fails with a 403 if an entry sets an attribute
+		// we can't clear, and with a 422 if an alert rule depends on an entry. Retry the batch
 		// one entry at a time to archive the others and report the ones we can't.
-		if client.HasErrorCode(err, "restricted_attribute") {
-			logger.Log("msg", "bulk archive includes entries with restricted attributes, deleting this batch one at a time")
+		if client.HasErrorCode(err, "restricted_attribute") || client.HasStatus(err, http.StatusUnprocessableEntity) {
+			logger.Log("msg", "bulk archive includes entries that can't be archived, deleting this batch one at a time", "error", err)
 			errs = append(errs, deleteEntriesOneByOne(ctx, logger, cl, batch, onProgress))
 			continue
 		}
