@@ -54,10 +54,14 @@ func rateLimitBackoff(attemptNum int) time.Duration {
 
 // checkRetry determines if a request should be retried
 func checkRetry(ctx context.Context, resp *http.Response, err error) (bool, error) {
-	// bulk_upsert returns a 409 while another writer holds the lock on one of its entries. It
-	// writes nothing in that case, so the whole request is safe to retry.
-	if err == nil && resp.StatusCode == http.StatusConflict && strings.HasSuffix(resp.Request.URL.Path, "/catalog_entries/actions/bulk_upsert") {
-		return true, nil
+	// bulk_upsert and bulk_archive return a 409 while another writer holds the lock on one of
+	// their entries. They write nothing in that case, so the whole request is safe to retry.
+	if err == nil && resp.StatusCode == http.StatusConflict {
+		path := resp.Request.URL.Path
+		if strings.HasSuffix(path, "/catalog_entries/actions/bulk_upsert") ||
+			strings.HasSuffix(path, "/catalog_entries/actions/bulk_archive") {
+			return true, nil
+		}
 	}
 
 	// Always use default retry logic - we'll handle 429s with longer backoff

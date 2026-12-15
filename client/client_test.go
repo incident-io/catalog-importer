@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	kitlog "github.com/go-kit/kit/log"
@@ -166,6 +167,50 @@ func (c *countingConn) Close() error {
 	})
 	return c.Conn.Close()
 }
+
+var _ = Describe("retrying a 409", func() {
+	var (
+		ctx        context.Context
+		server     *httptest.Server
+		testClient *client.ClientWithResponses
+		requests   atomic.Int32
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		requests.Store(0)
+
+		// Answers the first request with a 409, as the API does while another writer holds the
+		// lock on an entry, and every later request with a 204.
+		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if requests.Add(1) == 1 {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+
+		c, err := client.New(ctx, "api-key", server.URL, "1", kitlog.NewNopLogger())
+		Expect(err).NotTo(HaveOccurred())
+		testClient = c
+	})
+
+	AfterEach(func() {
+		server.Close()
+	})
+
+	It("retries a bulk upsert", func() {
+		_, err := testClient.CatalogV3BulkUpsertEntriesWithResponse(ctx, client.CatalogV3BulkUpsertEntriesJSONRequestBody{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(requests.Load()).To(BeEquivalentTo(2))
+	})
+
+	It("retries a bulk archive", func() {
+		_, err := testClient.CatalogV3BulkArchiveEntriesWithResponse(ctx, client.CatalogV3BulkArchiveEntriesJSONRequestBody{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(requests.Load()).To(BeEquivalentTo(2))
+	})
+})
 
 var _ = Describe("IsNotFound", func() {
 	It("matches a wrapped 404", func() {
