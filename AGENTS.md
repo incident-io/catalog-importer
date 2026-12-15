@@ -201,8 +201,7 @@ catalog-importer/
 - Entries are created through `BulkUpsertEntries` (250 per call, all or nothing: a batch that fails validation is retried one entry at a time, and a key without the update scope falls back to single creates) and pruned through `BulkArchiveEntries` (250 per call). If either endpoint returns 404 (an older API), reconcile falls back to one `CreateEntry`/`DestroyEntry` call per entry
 - Use `lo.Chunk(items, 250)` to batch items when calling bulk endpoints
 - Process batches **sequentially** (not in parallel) as bulk endpoints are heavily rate-limited
-- The HTTP client in `client/client.go` automatically handles 429 rate limit responses with exponential backoff:
-  - Starts at 5s, doubles each attempt, caps at 10 minutes
-  - Respects `Retry-After` headers from the API
-  - Up to 25 retries for rate-limited requests
-  - Regular requests get up to 20 retries
+- The HTTP client in `client/client.go` automatically retries 429 rate limit responses:
+  - Waits for the `Retry-After` header, given as seconds (what the incident.io API sends) or as an HTTP date
+  - Without a usable `Retry-After`, backs off exponentially: starts at 5s, doubles each attempt, caps at 10 minutes
+  - Up to 20 retries, for rate-limited requests and server errors alike

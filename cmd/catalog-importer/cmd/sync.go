@@ -146,7 +146,7 @@ func (opt *SyncOptions) Run(ctx context.Context, logger kitlog.Logger, cfg *conf
 
 		syncID, ok := catalogType.Annotations[AnnotationSyncID]
 		if !ok {
-			if catalogType.SourceRepoUrl == nil && catalogType.IsEditable {
+			if (catalogType.SourceRepoUrl == nil || *catalogType.SourceRepoUrl == "") && catalogType.IsEditable {
 				level.Debug(logger).Log("msg", "catalog type is editable and unmanaged",
 					"catalog_type_id", catalogType.Id)
 				unmanagedCatalogTypes = append(unmanagedCatalogTypes, catalogType)
@@ -524,6 +524,7 @@ createCatalogType:
 					return errors.Wrap(err, fmt.Sprintf("loading entries from source: %s", sourceLabel))
 				}
 
+				sourcedBefore := len(sourcedEntries)
 				for _, sourceEntry := range sourceEntries {
 					parsedEntries, err := sourceEntry.Parse()
 					if err != nil {
@@ -541,7 +542,7 @@ createCatalogType:
 					sourcedEntries = append(sourcedEntries, parsedEntries...)
 				}
 
-				OUT("    ✔ %s (found %d entries)", sourceLabel, len(sourcedEntries))
+				OUT("    ✔ %s (found %d entries)", sourceLabel, len(sourcedEntries)-sourcedBefore)
 			}
 		}
 
