@@ -632,6 +632,7 @@ var _ = Describe("Entries", func() {
 			bulkArchiveBatches [][]string
 			failExternalIDs    map[string]bool
 			failEntryIDs       map[string]bool
+			alertRuleEntryIDs  map[string]bool
 			bulkUpsertErr      error
 			bulkArchiveErr     error
 		)
@@ -640,6 +641,7 @@ var _ = Describe("Entries", func() {
 			bulkArchiveBatches = nil
 			failExternalIDs = map[string]bool{}
 			failEntryIDs = map[string]bool{}
+			alertRuleEntryIDs = map[string]bool{}
 			bulkUpsertErr = nil
 			bulkArchiveErr = nil
 
@@ -666,6 +668,9 @@ var _ = Describe("Entries", func() {
 				for _, entry := range entries {
 					if failEntryIDs[entry.Id] {
 						return &client.HTTPError{StatusCode: 403, Body: `{"errors":[{"code":"restricted_attribute","message":"restricted"}]}`}
+					}
+					if alertRuleEntryIDs[entry.Id] {
+						return &client.HTTPError{StatusCode: 422, Body: `{"errors":[{"code":"invalid_value","message":"alert rules depend on these entries"}]}`}
 					}
 				}
 
@@ -752,6 +757,31 @@ var _ = Describe("Entries", func() {
 				_ = reconcile()
 				Expect(deletedEntries).To(HaveLen(250))
 				Expect(deletedEntries).To(ContainElement("entry-old-7"))
+				Expect(bulkArchiveBatches).To(HaveLen(2))
+				Expect(bulkArchiveBatches[1]).To(HaveLen(50))
+			})
+		})
+
+		When("an alert rule depends on an entry in a batch", func() {
+			BeforeEach(func() {
+				alertRuleEntryIDs["entry-old-7"] = true
+
+				deleteEntry := mockClient.Delete
+				mockClient.Delete = func(ctx context.Context, entry *client.CatalogEntryV3) error {
+					if entry.Id == "entry-old-7" {
+						return fmt.Errorf("alert rules depend on it")
+					}
+
+					return deleteEntry(ctx, entry)
+				}
+			})
+
+			It("deletes that batch one entry at a time, reporting the entry it can't delete", func() {
+				err := reconcile()
+				Expect(err).To(MatchError(ContainSubstring("unable to destroy catalog entry with id=entry-old-7, got error: alert rules depend on it")))
+				Expect(err).NotTo(MatchError(ContainSubstring("id=entry-old-8,")))
+				Expect(deletedEntries).To(HaveLen(249))
+				Expect(deletedEntries).NotTo(ContainElement("entry-old-7"))
 				Expect(bulkArchiveBatches).To(HaveLen(2))
 				Expect(bulkArchiveBatches[1]).To(HaveLen(50))
 			})
