@@ -22,6 +22,7 @@ type BackstageOptions struct {
 	BackstageFilter   string
 	BackstagePageSize int
 	BackstageParallel bool
+	BackstageStream   bool
 	DryRun            bool
 }
 
@@ -55,6 +56,10 @@ func (opt *BackstageOptions) Bind(cmd *kingpin.CmdClause) *BackstageOptions {
 		Envar("BACKSTAGE_PARALLEL_KINDS").
 		Default("false").
 		BoolVar(&opt.BackstageParallel)
+	cmd.Flag("backstage-stream", "Load all Backstage entities in one streamed request to /api/catalog/entities. Faster for a large catalog").
+		Envar("BACKSTAGE_STREAM").
+		Default("false").
+		BoolVar(&opt.BackstageStream)
 	cmd.Flag("dry-run", "Only calculate the changes needed and print the diff, don't actually make changes").
 		Default("false").
 		BoolVar(&opt.DryRun)
@@ -104,6 +109,7 @@ func (opt *BackstageOptions) Run(ctx context.Context, logger kitlog.Logger) erro
 						PageSize: opt.BackstagePageSize,
 
 						ParallelKinds: opt.BackstageParallel,
+						Stream:        opt.BackstageStream,
 					},
 				},
 			}
