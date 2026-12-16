@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	stdsync "sync"
 	"time"
 
 	"github.com/alecthomas/kingpin/v2"
@@ -508,8 +509,32 @@ createCatalogType:
 	// the run once everything else is done so they don't go unnoticed.
 	unmatchedEntries := []error{}
 
+	// Stops any list of existing entries that is still running when we return.
+	prefetchCtx, cancelPrefetch := context.WithCancel(ctx)
+	defer cancelPrefetch()
+
 	for _, pipeline := range cfg.Pipelines {
 		OUT("\n↻ Syncing pipeline... (%s)", strings.Join(pipeline.TypeNames(), ", "))
+
+		// Start to list the existing entries of every type this pipeline writes to, so the
+		// lists run while we load the sources. Both can take minutes for a large catalog,
+		// and the lists need nothing from the sources.
+		prefetchTypeIDs := []string{}
+		for _, outputType := range pipeline.Outputs {
+			prefetchTypeIDs = append(prefetchTypeIDs, catalogTypesByOutput[outputType.TypeName].Id)
+
+			_, enumModels := output.MarshalType(outputType)
+			for _, enumModel := range enumModels {
+				prefetchTypeIDs = append(prefetchTypeIDs, catalogTypesByOutput[enumModel.TypeName].Id)
+			}
+		}
+		for _, syncedOutput := range pipeline.SyncedTypeOutputs {
+			prefetchTypeIDs = append(prefetchTypeIDs, syncedTypes[syncedOutput].catalogType.Id)
+		}
+
+		// This can be reused for model, enum and synced types.
+		entriesClient := reconcile.PrefetchEntries(prefetchCtx,
+			newEntriesClient(cl, existingCatalogTypes, opt.DryRun), prefetchTypeIDs, opt.CatalogEntriesAPIPageSize)
 
 		// Load entries from source
 		sourcedEntries := []source.Entry{}
@@ -519,10 +544,13 @@ createCatalogType:
 
 				sourceLabel := lo.Must(source.Backend()).String()
 
+				loadStart := time.Now()
 				sourceEntries, err := source.Load(ctx, logger)
 				if err != nil {
 					return errors.Wrap(err, fmt.Sprintf("loading entries from source: %s", sourceLabel))
 				}
+				level.Debug(logger).Log("msg", "loaded source",
+					"source", sourceLabel, "entries", len(sourceEntries), "duration", time.Since(loadStart).String())
 
 				sourcedBefore := len(sourcedEntries)
 				for _, sourceEntry := range sourceEntries {
@@ -568,9 +596,6 @@ createCatalogType:
 			if len(entryModels) == 0 && !opt.AllowDeleteAll {
 				return errors.New(fmt.Sprintf("outputs (type_name = '%s'): found 0 matching entries and would delete everything but --allow-delete-all not set", outputType.TypeName))
 			}
-
-			// This can be reused for both model and enum types.
-			entriesClient := newEntriesClient(cl, existingCatalogTypes, opt.DryRun)
 
 			{
 				logger.Log("msg", "reconciling catalog entries", "output", outputType.TypeName)
@@ -642,7 +667,7 @@ createCatalogType:
 			}
 
 			showProgress := !opt.DryRun && !opt.NoProgress
-			unmatched, err := reconcile.SyncedEntries(ctx, logger, newEntriesClient(cl, existingCatalogTypes, opt.DryRun),
+			unmatched, err := reconcile.SyncedEntries(ctx, logger, entriesClient,
 				syncedOutput, resolved.catalogType, resolved.attributes, models, newEntriesProgress(showProgress), opt.CatalogEntriesAPIPageSize)
 			for _, unmatchedErr := range unmatched {
 				ALWAYS_OUT("      ✖ %s", unmatchedErr)
@@ -716,7 +741,9 @@ func newEntriesClient(cl *client.ClientWithResponses, existingCatalogTypes []cli
 		return reconcile.EntriesClientFromClient(cl)
 	}
 
-	// Cache entries by ID for bulk update diff generation
+	// Cache entries by ID for bulk update diff generation. The lock is for GetEntries, which
+	// a prefetch calls for several catalog types at the same time.
+	var entriesByIDLock stdsync.Mutex
 	entriesByID := make(map[string]*client.CatalogEntryV3)
 
 	return reconcile.EntriesClient{
@@ -741,6 +768,8 @@ func newEntriesClient(cl *client.ClientWithResponses, existingCatalogTypes []cli
 			}
 
 			// Cache entries for bulk update diff generation
+			entriesByIDLock.Lock()
+			defer entriesByIDLock.Unlock()
 			for i := range entries {
 				entriesByID[entries[i].Id] = &entries[i]
 			}
@@ -764,7 +793,9 @@ func newEntriesClient(cl *client.ClientWithResponses, existingCatalogTypes []cli
 				fmt.Println(color.New(color.FgYellow).Sprintf("    UPDATE: entry_id=%s", partialEntry.EntryId))
 
 				// Find existing entry for comparison
+				entriesByIDLock.Lock()
 				existingEntry, ok := entriesByID[partialEntry.EntryId]
+				entriesByIDLock.Unlock()
 				if !ok {
 					fmt.Println(color.New(color.FgRed).Sprintf("      ERROR: could not find entry for diff"))
 					continue
