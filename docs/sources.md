@@ -202,6 +202,41 @@ output instead. See [Expressions](expressions.md).
   query, up to 6 at the same time. Each query keeps the other conditions of the filter.
   Backstage gets more requests at the same time, and the entries arrive grouped by kind,
   in the order the filter names the kinds.
+- `stream`: set to `true` to load all matching entities in one request. Defaults to
+  `false`. See [Large catalogs](#large-catalogs).
+
+### Large catalogs
+
+By default the importer asks Backstage for one page of entities at a time. For a
+catalog of tens of thousands of entities that is hundreds of requests, one after
+the other, and it can take most of the time of a sync.
+
+With `stream: true`, the importer makes one request to `GET /api/catalog/entities`
+with your `filter` and no pagination. Backstage answers with one JSON array, and
+recent versions (`@backstage/plugin-catalog-backend` 1.29.0 and later) write it as
+they read their database, without building the whole response in memory.
+
+```jsonnet
+// pipelines.*.sources.*
+{
+  backstage: {
+    endpoint: 'https://backstage.example.com/api/catalog/entities/by-query',
+    filter: 'kind=component,kind=system,kind=group,kind=user',
+    stream: true,
+  },
+}
+```
+
+Things to know before you turn it on:
+
+- `endpoint` stays as it is. The importer calls `/api/catalog/entities` on the same
+  host, so that path must be reachable with the same credentials.
+- `page_size` and `parallel_kinds` have no effect.
+- Older Backstage versions answer the same request, but build the whole response in
+  memory first. If your Backstage is slow or runs out of memory, leave `stream` off.
+- A proxy or gateway in front of Backstage can have a limit on how long a response
+  may take. If the stream is cut, the importer fails the sync without writing anything:
+  it never syncs part of a catalog.
 
 ## `github`
 

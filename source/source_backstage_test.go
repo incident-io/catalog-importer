@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"sync/atomic"
 
@@ -380,6 +381,103 @@ var _ = Describe("SourceBackstage", func() {
 				_, err := s.Load(ctx, logger, client)
 				Expect(err).To(MatchError(ContainSubstring("received error from Backstage")))
 			})
+		})
+	})
+
+	Context("with stream", func() {
+		var backstageRequests []*http.Request
+
+		BeforeEach(func() {
+			s = source.SourceBackstage{
+				Endpoint: "https://example.com/api/catalog/entities/by-query",
+				Stream:   true,
+				PageSize: 50,
+				Filter:   "kind=component,kind=user",
+			}
+
+			client = cleanhttp.DefaultClient()
+			mock = httpmock.NewMockTransport()
+			client.Transport = mock
+
+			backstageRequests = nil
+		})
+
+		respondWith := func(status int, body string) {
+			mock.RegisterResponder(
+				http.MethodGet,
+				"https://example.com/api/catalog/entities",
+				func(req *http.Request) (*http.Response, error) {
+					backstageRequests = append(backstageRequests, req)
+					return httpmock.NewStringResponse(status, body), nil
+				},
+			)
+		}
+
+		It("loads every entity from one request to /entities, with no pagination", func() {
+			respondWith(http.StatusOK, `[
+				{"kind":"Component","metadata":{"name":"test_a"}},
+				{"kind":"User","metadata":{"name":"test_b"}}
+			]`)
+
+			sourceEntries, err := s.Load(ctx, logger, client)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(sourceEntries).To(HaveLen(2))
+			Expect(sourceEntries[0].Origin).To(Equal("backstage (endpoint=https://example.com/api/catalog/entities/by-query)"))
+			Expect(sourceEntries[0].Content).To(MatchJSON(`{"kind":"Component","metadata":{"name":"test_a"}}`))
+			Expect(sourceEntries[1].Content).To(MatchJSON(`{"kind":"User","metadata":{"name":"test_b"}}`))
+
+			// Backstage only streams when the request has neither limit nor offset.
+			Expect(backstageRequests).To(HaveLen(1))
+			Expect(backstageRequests[0].URL.Query()).To(Equal(url.Values{
+				"filter": []string{"kind=component,kind=user"},
+			}))
+		})
+
+		It("accepts the /entities endpoint, and sends no filter when there is none", func() {
+			s.Endpoint = "https://example.com/api/catalog/entities"
+			s.Filter = ""
+			respondWith(http.StatusOK, `[]`)
+
+			sourceEntries, err := s.Load(ctx, logger, client)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sourceEntries).To(BeEmpty())
+			Expect(backstageRequests[0].URL.RawQuery).To(BeEmpty())
+		})
+
+		It("fails when the response ends before the array does", func() {
+			respondWith(http.StatusOK, `[{"kind":"Component","metadata":{"name":"test_a"}},{"kind":"User"`)
+
+			_, err := s.Load(ctx, logger, client)
+			Expect(err).To(MatchError(ContainSubstring("parsing Backstage entries after 1 entities")))
+		})
+
+		It("fails when the response ends between two entities", func() {
+			respondWith(http.StatusOK, `[{"kind":"Component","metadata":{"name":"test_a"}}`)
+
+			_, err := s.Load(ctx, logger, client)
+			Expect(err).To(MatchError(ContainSubstring("parsing Backstage entries after 1 entities")))
+		})
+
+		It("fails when the response is not an array", func() {
+			respondWith(http.StatusOK, `{"items":[]}`)
+
+			_, err := s.Load(ctx, logger, client)
+			Expect(err).To(MatchError(ContainSubstring("expected a JSON array of entities")))
+		})
+
+		It("fails when Backstage returns an error", func() {
+			respondWith(http.StatusNotFound, `not found`)
+
+			_, err := s.Load(ctx, logger, client)
+			Expect(err).To(MatchError(ContainSubstring("received error from Backstage: 404")))
+		})
+
+		It("rejects an endpoint that is not a catalog entities endpoint", func() {
+			s.Endpoint = "https://example.com/api/catalog/locations"
+
+			_, err := s.Load(ctx, logger, client)
+			Expect(err).To(MatchError(ContainSubstring("Backstage endpoint must have path of")))
 		})
 	})
 

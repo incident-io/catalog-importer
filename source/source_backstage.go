@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -33,6 +34,11 @@ type SourceBackstage struct {
 	// returns the entries grouped by kind.
 	ParallelKinds bool `json:"parallel_kinds"`
 
+	// Stream loads all matching entities in one request to GET /api/catalog/entities,
+	// which Backstage answers as one JSON array that it writes as it reads its database.
+	// A large catalog loads faster this way than through one request for each page.
+	Stream bool `json:"stream"`
+
 	// Headers are sent as-is with every request, for when Backstage sits behind a proxy
 	// or gateway that wants its own credentials.
 	Headers map[string]Credential `json:"headers"`
@@ -60,6 +66,17 @@ func (s SourceBackstage) Load(ctx context.Context, logger kitlog.Logger, client 
 	endpointURL, err := url.Parse(string(s.Endpoint))
 	if err != nil {
 		return nil, errors.Wrap(err, "parsing Backstage URL")
+	}
+
+	if s.Stream {
+		start := time.Now()
+		entries, err := s.streamEntries(ctx, client, token, endpointURL)
+		if err == nil {
+			level.Debug(logger).Log("msg", "loaded Backstage entities",
+				"entities", len(entries), "duration", time.Since(start).String(), "stream", true)
+		}
+
+		return entries, err
 	}
 
 	if strings.HasSuffix(endpointURL.Path, "/api/catalog/entities") {
@@ -100,7 +117,14 @@ const defaultPageSize = 100
 // page. It matters most on the paths that return without reading the body, such as a
 // non-200 response.
 func (s SourceBackstage) doRequest(ctx context.Context, client *http.Client, token string, query url.Values, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, string(s.Endpoint)+"?"+query.Encode(), nil)
+	return s.get(ctx, client, token, string(s.Endpoint)+"?"+query.Encode(), func(body io.Reader) error {
+		return errors.Wrap(json.NewDecoder(body).Decode(out), "parsing Backstage entries")
+	})
+}
+
+// get issues a single GET against Backstage and gives the body of a 200 response to read.
+func (s SourceBackstage) get(ctx context.Context, client *http.Client, token, requestURL string, read func(body io.Reader) error) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return errors.Wrap(err, "building Backstage URL")
 	}
@@ -130,11 +154,71 @@ func (s SourceBackstage) doRequest(ctx context.Context, client *http.Client, tok
 			"fetching Backstage entries")
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return errors.Wrap(err, "parsing Backstage entries")
+	return read(resp.Body)
+}
+
+// streamEntries loads all matching entities in one request.
+//
+// GET /entities without limit or offset is the only form that Backstage streams: it reads
+// its database in batches and writes each one to the response. With either parameter it
+// builds the whole response in memory first. Backstage versions that don't stream answer
+// with the same JSON array, so this works against them too.
+//
+// We decode one entity at a time so that we never hold the raw response as well as the
+// entries.
+//
+// https://backstage.io/docs/features/software-catalog/software-catalog-api/#get-entities
+func (s SourceBackstage) streamEntries(ctx context.Context, client *http.Client, token string, endpointURL *url.URL) ([]*SourceEntry, error) {
+	// The endpoint can be either of the two we accept: the stream is always at /entities.
+	streamURL := *endpointURL
+	streamURL.Path = strings.TrimSuffix(streamURL.Path, "/by-query")
+	if !strings.HasSuffix(streamURL.Path, "/api/catalog/entities") {
+		return nil, errors.New("Backstage endpoint must have path of '/api/catalog/entities' or '/api/catalog/entities/by-query'")
 	}
 
-	return nil
+	query := url.Values{}
+	if s.Filter != "" {
+		query.Set("filter", s.Filter)
+	}
+	streamURL.RawQuery = query.Encode()
+
+	entries := []*SourceEntry{}
+	err := s.get(ctx, client, token, streamURL.String(), func(body io.Reader) error {
+		decoder := json.NewDecoder(body)
+
+		if opening, err := decoder.Token(); err != nil {
+			return errors.Wrap(err, "parsing Backstage entries")
+		} else if opening != json.Delim('[') {
+			return errors.New("parsing Backstage entries: expected a JSON array of entities")
+		}
+
+		for decoder.More() {
+			var entity json.RawMessage
+			if err := decoder.Decode(&entity); err != nil {
+				// A response that ends early is not valid JSON, so a connection that drops in
+				// the middle of the stream fails here and never gives a partial catalog.
+				return errors.Wrap(err, fmt.Sprintf("parsing Backstage entries after %d entities", len(entries)))
+			}
+
+			entries = append(entries, &SourceEntry{
+				Origin:  s.String(),
+				Content: entity,
+			})
+		}
+
+		// More returns false at the end of the array and also when the response ends early,
+		// so read the closing bracket to tell them apart.
+		if _, err := decoder.Token(); err != nil {
+			return errors.Wrap(err, fmt.Sprintf("parsing Backstage entries after %d entities", len(entries)))
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return entries, nil
 }
 
 // https://backstage.io/docs/features/software-catalog/software-catalog-api/#get-entities
