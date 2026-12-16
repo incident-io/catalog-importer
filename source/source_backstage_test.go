@@ -72,7 +72,7 @@ var _ = Describe("SourceBackstage", func() {
 			Context("page size", func() {
 				When("no page size is specified", func() {
 					It("uses the default page size", func() {
-						Expect(backstageRequest.URL.Query().Get("limit")).To(Equal("100"))
+						Expect(backstageRequest.URL.Query().Get("limit")).To(Equal("500"))
 					})
 				})
 
@@ -153,7 +153,7 @@ var _ = Describe("SourceBackstage", func() {
 			Context("page size", func() {
 				When("no page size is specified", func() {
 					It("uses the default page size", func() {
-						Expect(backstageRequest.URL.Query().Get("limit")).To(Equal("100"))
+						Expect(backstageRequest.URL.Query().Get("limit")).To(Equal("500"))
 					})
 				})
 
@@ -303,6 +303,83 @@ var _ = Describe("SourceBackstage", func() {
 				})
 			})
 
+		})
+		Describe("Load with a filter that names several kinds", func() {
+			var kindFilters chan string
+
+			BeforeEach(func() {
+				s.Filter = "kind=component,metadata.namespace=default,kind=User,kind=user"
+				s.PageSize = 1
+				s.ParallelKinds = true
+
+				// Each kind has two pages: the cursor is the kind's filter plus a page number.
+				kindFilters = make(chan string, 10)
+				mock.RegisterResponder(
+					http.MethodGet,
+					"https://example.com/api/catalog/entities/by-query",
+					func(req *http.Request) (*http.Response, error) {
+						filter := req.URL.Query().Get("filter")
+						kindFilters <- filter
+
+						name, nextCursor := filter+" page 1", "2"
+						if req.URL.Query().Get("cursor") == "2" {
+							name, nextCursor = filter+" page 2", ""
+						}
+
+						return httpmock.NewJsonResponse(http.StatusOK, map[string]any{
+							"items":    []any{map[string]any{"metadata": map[string]any{"name": name}}},
+							"pageInfo": map[string]any{"nextCursor": nextCursor},
+						})
+					},
+				)
+			})
+
+			It("loads each kind as its own query, in the order of the filter", func() {
+				sourceEntries, err := s.Load(ctx, logger, client)
+				Expect(err).NotTo(HaveOccurred())
+
+				names := lo.Map(sourceEntries, func(entry *source.SourceEntry, _ int) string {
+					var entity struct {
+						Metadata struct {
+							Name string `json:"name"`
+						} `json:"metadata"`
+					}
+					Expect(json.Unmarshal(entry.Content, &entity)).To(Succeed())
+					return entity.Metadata.Name
+				})
+				Expect(names).To(Equal([]string{
+					"kind=component,metadata.namespace=default page 1",
+					"kind=component,metadata.namespace=default page 2",
+					"kind=User,metadata.namespace=default page 1",
+					"kind=User,metadata.namespace=default page 2",
+				}))
+
+				close(kindFilters)
+				Expect(lo.ChannelToSlice(kindFilters)).To(HaveLen(4))
+			})
+
+			It("loads the filter as one query when parallel kinds is off", func() {
+				s.ParallelKinds = false
+
+				sourceEntries, err := s.Load(ctx, logger, client)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(sourceEntries).To(HaveLen(2))
+
+				close(kindFilters)
+				Expect(lo.Uniq(lo.ChannelToSlice(kindFilters))).To(Equal([]string{s.Filter}))
+			})
+
+			It("fails when one kind fails", func() {
+				mock.RegisterResponderWithQuery(
+					http.MethodGet,
+					"https://example.com/api/catalog/entities/by-query",
+					"limit=1&filter=kind%3DUser%2Cmetadata.namespace%3Ddefault",
+					httpmock.NewStringResponder(http.StatusInternalServerError, "broken"),
+				)
+
+				_, err := s.Load(ctx, logger, client)
+				Expect(err).To(MatchError(ContainSubstring("received error from Backstage")))
+			})
 		})
 	})
 

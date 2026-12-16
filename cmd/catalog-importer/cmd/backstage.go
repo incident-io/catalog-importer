@@ -20,6 +20,8 @@ type BackstageOptions struct {
 	BackstageToken    string
 	BackstageSignJWT  bool
 	BackstageFilter   string
+	BackstagePageSize int
+	BackstageParallel bool
 	DryRun            bool
 }
 
@@ -46,6 +48,13 @@ func (opt *BackstageOptions) Bind(cmd *kingpin.CmdClause) *BackstageOptions {
 	cmd.Flag("backstage-filter", "Backstage API filter for the entities to fetch. Defaults to the kinds in the Backstage template's kinds.libsonnet").
 		Envar("BACKSTAGE_FILTER").
 		StringVar(&opt.BackstageFilter)
+	cmd.Flag("backstage-page-size", "How many entities to fetch from Backstage per request. Defaults to the Backstage source's default").
+		Envar("BACKSTAGE_PAGE_SIZE").
+		IntVar(&opt.BackstagePageSize)
+	cmd.Flag("backstage-parallel-kinds", "Load each Backstage kind as its own query, at the same time. Faster for a large catalog, but puts more load on Backstage").
+		Envar("BACKSTAGE_PARALLEL_KINDS").
+		Default("false").
+		BoolVar(&opt.BackstageParallel)
 	cmd.Flag("dry-run", "Only calculate the changes needed and print the diff, don't actually make changes").
 		Default("false").
 		BoolVar(&opt.DryRun)
@@ -92,6 +101,9 @@ func (opt *BackstageOptions) Run(ctx context.Context, logger kitlog.Logger) erro
 						Token:    source.Credential(opt.BackstageToken),
 						SignJWT:  &opt.BackstageSignJWT,
 						Filter:   filter,
+						PageSize: opt.BackstagePageSize,
+
+						ParallelKinds: opt.BackstageParallel,
 					},
 				},
 			}
