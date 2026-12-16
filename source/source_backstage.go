@@ -12,10 +12,12 @@ import (
 	"time"
 
 	kitlog "github.com/go-kit/kit/log"
+	"github.com/go-kit/kit/log/level"
 	"github.com/go-ozzo/ozzo-validation/is"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/pkg/errors"
+	"golang.org/x/sync/errgroup"
 )
 
 type SourceBackstage struct {
@@ -25,6 +27,11 @@ type SourceBackstage struct {
 	Header   string     `json:"header"`
 	PageSize int        `json:"page_size"`
 	Filter   string     `json:"filter"`
+
+	// ParallelKinds loads each kind that the filter names as its own query, at the same
+	// time. It is off by default, because it puts more load on the Backstage instance and
+	// returns the entries grouped by kind.
+	ParallelKinds bool `json:"parallel_kinds"`
 
 	// Headers are sent as-is with every request, for when Backstage sits behind a proxy
 	// or gateway that wants its own credentials.
@@ -64,13 +71,23 @@ func (s SourceBackstage) Load(ctx context.Context, logger kitlog.Logger, client 
 	}
 
 	if strings.HasSuffix(endpointURL.Path, "/api/catalog/entities/by-query") {
-		return s.fetchEntriesByQuery(ctx, client, token)
+		start := time.Now()
+		entries, err := s.fetchEntriesByQuery(ctx, logger, client, token)
+		if err == nil {
+			level.Debug(logger).Log("msg", "loaded Backstage entities",
+				"entities", len(entries), "duration", time.Since(start).String(), "parallel_kinds", s.ParallelKinds)
+		}
+
+		return entries, err
 	}
 
 	return nil, errors.New("Backstage endpoint must have path of '/api/catalog/entities' or '/api/catalog/entities/by-query'")
 }
 
-const defaultPageSize = 100
+// defaultPageSize is how many entities we ask Backstage for in each request. We page one
+// request at a time, so a small page makes a large catalog slow to load: 100,000 entities
+// took 1,000 requests at the previous default of 100.
+const defaultPageSize = 500
 
 // doRequest issues a single GET against the Backstage endpoint and decodes the JSON
 // response into out.
@@ -169,8 +186,83 @@ type getEntitiesByQueryResponse struct {
 	} `json:"pageInfo"`
 }
 
+// maxKindStreams is how many kinds we page through at the same time. Each stream is one
+// request at a time, so this is also the most requests Backstage has from us at once.
+const maxKindStreams = 6
+
+// splitFilterByKind splits a Backstage filter that matches more than one kind into one
+// filter for each kind, which together match the same entities. An entity has one kind,
+// so no entity matches two of the filters.
+//
+// It relies on the Backstage filter rules: conditions are comma-separated, a key that
+// repeats matches any of its values, and different keys must all match.
+func splitFilterByKind(filter string) []string {
+	var (
+		kinds  []string
+		others []string
+		seen   = map[string]bool{}
+	)
+	for _, condition := range strings.Split(filter, ",") {
+		key, value, hasValue := strings.Cut(condition, "=")
+		if !hasValue || !strings.EqualFold(strings.TrimSpace(key), "kind") {
+			others = append(others, condition)
+			continue
+		}
+
+		// Backstage matches values without regard to case.
+		kind := strings.ToLower(strings.TrimSpace(value))
+		if !seen[kind] {
+			seen[kind] = true
+			kinds = append(kinds, condition)
+		}
+	}
+	if len(kinds) < 2 {
+		return []string{filter}
+	}
+
+	filters := make([]string, 0, len(kinds))
+	for _, kind := range kinds {
+		filters = append(filters, strings.Join(append([]string{kind}, others...), ","))
+	}
+
+	return filters
+}
+
+// fetchEntriesByQuery pages through the entities that match the filter. Backstage gives
+// the cursor of a page only in the page before it, so one query can't load in parallel.
+// With ParallelKinds, when the filter names several kinds, we instead load each kind as its
+// own query, at the same time, and return the kinds in the order the filter names them.
+//
 // https://backstage.io/docs/features/software-catalog/software-catalog-api/#get-entitiesby-query
-func (s SourceBackstage) fetchEntriesByQuery(ctx context.Context, client *http.Client, token string) ([]*SourceEntry, error) {
+func (s SourceBackstage) fetchEntriesByQuery(ctx context.Context, logger kitlog.Logger, client *http.Client, token string) ([]*SourceEntry, error) {
+	filters := []string{s.Filter}
+	if s.ParallelKinds {
+		filters = splitFilterByKind(s.Filter)
+	}
+	results := make([][]*SourceEntry, len(filters))
+
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(maxKindStreams)
+	for idx, filter := range filters {
+		g.Go(func() error {
+			var err error
+			results[idx], err = s.fetchEntriesByQueryFilter(ctx, logger, client, token, filter)
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+
+	entries := []*SourceEntry{}
+	for _, result := range results {
+		entries = append(entries, result...)
+	}
+
+	return entries, nil
+}
+
+func (s SourceBackstage) fetchEntriesByQueryFilter(ctx context.Context, logger kitlog.Logger, client *http.Client, token, filter string) ([]*SourceEntry, error) {
 	var (
 		limit  = defaultPageSize
 		cursor = ""
@@ -188,14 +280,20 @@ func (s SourceBackstage) fetchEntriesByQuery(ctx context.Context, client *http.C
 			query.Set("cursor", cursor)
 		}
 
-		if s.Filter != "" {
-			query.Set("filter", s.Filter)
+		if filter != "" {
+			query.Set("filter", filter)
 		}
 
 		page := getEntitiesByQueryResponse{}
+		start := time.Now()
 		if err := s.doRequest(ctx, client, token, query, &page); err != nil {
 			return nil, err
 		}
+
+		// Shows where the time of a slow load goes: the duration covers the request, the
+		// response and the decode of one page.
+		level.Debug(logger).Log("msg", "fetched Backstage page",
+			"filter", filter, "limit", limit, "entities", len(page.Items), "duration", time.Since(start).String())
 
 		if len(page.Items) == 0 {
 			return entries, nil
