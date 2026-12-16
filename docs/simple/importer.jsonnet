@@ -81,9 +81,10 @@ local catalog = import 'catalog.jsonnet';
               source: '$.members',
             },
             {
-              id: 'escalation_path',
-              name: 'Escalation path',
+              id: 'escalation_paths',
+              name: 'Escalation paths',
               type: 'EscalationPath',
+              array: true,
               // This attribute is managed via the incident.io dashboard, to
               // avoid needing to copy data from that dashboard to this config
               // and back.
