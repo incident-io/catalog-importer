@@ -294,7 +294,7 @@ func Entries(ctx context.Context, logger kitlog.Logger, cl EntriesClient, output
 		for _, batch := range batches {
 			logger.Log("msg", fmt.Sprintf("bulk updating %d catalog entries", len(batch)))
 
-			err := cl.BulkUpdate(ctx, catalogType.Id, batch, updateAttributes)
+			err := bulkUpdateSplittingOversized(ctx, logger, cl, catalogType.Id, batch, updateAttributes)
 			if err != nil {
 				return errors.Wrap(err, fmt.Sprintf("unable to bulk update %d catalog entries", len(batch)))
 			}
@@ -311,6 +311,27 @@ func Entries(ctx context.Context, logger kitlog.Logger, cl EntriesClient, output
 	}
 
 	return nil
+}
+
+// bulkUpdateSplittingOversized updates a batch of entries. The API has a limit on the size
+// of a request body, and a batch of entries with large attribute values can go over it:
+// the API then answers 413, and we send each half of the batch as its own request.
+//
+// A bulk update is all or nothing for one request only. If a later half fails, the halves
+// before it stay updated, the same as the batches before a failed batch.
+func bulkUpdateSplittingOversized(ctx context.Context, logger kitlog.Logger, cl EntriesClient, catalogTypeID string, batch []client.PartialEntryPayloadV3, updateAttributes *[]string) error {
+	err := cl.BulkUpdate(ctx, catalogTypeID, batch, updateAttributes)
+	if !client.HasStatus(err, http.StatusRequestEntityTooLarge) || len(batch) < 2 {
+		return err
+	}
+
+	logger.Log("msg", "bulk update is too large for one request, sending it as two", "count", len(batch))
+	half := len(batch) / 2
+	if err := bulkUpdateSplittingOversized(ctx, logger, cl, catalogTypeID, batch[:half], updateAttributes); err != nil {
+		return err
+	}
+
+	return bulkUpdateSplittingOversized(ctx, logger, cl, catalogTypeID, batch[half:], updateAttributes)
 }
 
 // deleteEntries archives entries in batches through BulkArchive, falling back to one
@@ -398,6 +419,17 @@ func createEntries(ctx context.Context, logger kitlog.Logger, cl EntriesClient, 
 			logger.Log("msg", "can't bulk upsert entries, falling back to creating entries one at a time", "error", err)
 			errs = append(errs, createEntriesOneByOne(ctx, logger, cl, payloads[start:], onProgress))
 			break
+		}
+		// The API has a limit on the size of a request body, and a batch of entries with large
+		// attribute values can go over it. Each half is its own batch, with all of the handling
+		// in this loop.
+		if client.HasStatus(err, http.StatusRequestEntityTooLarge) && len(batch) > 1 {
+			logger.Log("msg", "bulk upsert is too large for one request, sending it as two", "count", len(batch))
+			half := len(batch) / 2
+			errs = append(errs,
+				createEntries(ctx, logger, cl, catalogTypeID, batch[:half], onProgress),
+				createEntries(ctx, logger, cl, catalogTypeID, batch[half:], onProgress))
+			continue
 		}
 		// A bulk upsert is all or nothing, so one invalid entry fails the whole batch. Create
 		// this batch one entry at a time instead, to create the others and report that entry.
