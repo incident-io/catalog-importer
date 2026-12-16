@@ -64,4 +64,15 @@ Now you've loaded the sample data into your catalog, you can begin filling your
 data into the `catalog.jsonnet` and modifiying the type attributes and schema in
 `importer.jsonnet`.
 
+## Upgrade from an earlier version
+
+The example used to have one escalation path per team, in an attribute with the
+ID `escalation_path`. It now has a list, in `escalation_paths`, which matches
+the Team type that incident.io creates for organisations with On-call.
+
+If you've already filled in the old attribute, or chosen it as your team type's
+escalation paths attribute, keep it: in `importer.jsonnet`, set the attribute's
+`id` back to `escalation_path`, set `name` back to `Escalation path`, and remove
+`array: true`. Otherwise the next sync removes the old attribute and its values.
+
 Any questions, get in touch with support@incident.io.
