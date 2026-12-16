@@ -200,6 +200,9 @@ catalog-importer/
 - The codebase uses bulk operations where possible (e.g., `BulkUpdateEntries` for updating up to 250 catalog entries per API call)
 - Entries are created through `BulkUpsertEntries` (250 per call, all or nothing: a batch that fails validation is retried one entry at a time, and a key without the update scope falls back to single creates) and pruned through `BulkArchiveEntries` (250 per call). If either endpoint returns 404 (an older API), reconcile falls back to one `CreateEntry`/`DestroyEntry` call per entry
 - Use `lo.Chunk(items, 250)` to batch items when calling bulk endpoints
+- If a bulk update or bulk upsert gets a 413 (the request body is too large), reconcile sends each half of the batch as its own request, down to one entry
+- `sync` starts to list the existing entries of each catalog type in a pipeline before it loads the pipeline's sources (`reconcile.PrefetchEntries`, up to 4 types at the same time), so the lists and the source load overlap. The entries of all those types are in memory together
+- The Backstage source fetches 500 entities for each request. With `parallel_kinds: true` it loads each kind in the filter as its own query, up to 6 at the same time
 - Process batches **sequentially** (not in parallel) as bulk endpoints are heavily rate-limited
 - The HTTP client in `client/client.go` automatically retries 429 rate limit responses:
   - Waits for the `Retry-After` header, given as seconds (what the incident.io API sends) or as an HTTP date

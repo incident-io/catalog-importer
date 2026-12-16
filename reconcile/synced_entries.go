@@ -107,7 +107,7 @@ func SyncedEntries(ctx context.Context, logger kitlog.Logger, cl EntriesClient, 
 	for _, batch := range lo.Chunk(toUpdate, 100) {
 		logger.Log("msg", fmt.Sprintf("bulk updating %d catalog entries", len(batch)))
 
-		if err := cl.BulkUpdate(ctx, catalogType.Id, batch, updateAttributes); err != nil {
+		if err := bulkUpdateSplittingOversized(ctx, logger, cl, catalogType.Id, batch, updateAttributes); err != nil {
 			return unmatched, explainBulkUpdateError(err, catalogType, len(batch))
 		}
 

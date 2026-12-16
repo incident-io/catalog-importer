@@ -583,6 +583,40 @@ var _ = Describe("Entries", func() {
 			Expect(updatedEntries[0].payload.Name).To(Equal("Entry 0 Updated"))
 			Expect(updatedEntries[299].payload.Name).To(Equal("Entry 299 Updated"))
 		})
+
+		When("the API rejects requests of more than 100 entries as too large", func() {
+			BeforeEach(func() {
+				update := mockClient.BulkUpdate
+				mockClient.BulkUpdate = func(ctx context.Context, catalogTypeID string, entries []client.PartialEntryPayloadV3, updateAttributes *[]string) error {
+					if len(entries) > 100 {
+						return &client.HTTPError{StatusCode: 413, Body: `{"type":"payload_too_large"}`}
+					}
+
+					return update(ctx, catalogTypeID, entries, updateAttributes)
+				}
+			})
+
+			It("splits each batch until the API accepts it, and keeps the order", func() {
+				mustReconcile()
+
+				Expect(bulkUpdateBatchSizes).To(Equal([]int{62, 63, 62, 63, 50}))
+				Expect(updatedEntries).To(HaveLen(300))
+				Expect(updatedEntries[0].payload.Name).To(Equal("Entry 0 Updated"))
+				Expect(updatedEntries[299].payload.Name).To(Equal("Entry 299 Updated"))
+			})
+		})
+
+		When("the API rejects one entry as too large", func() {
+			BeforeEach(func() {
+				mockClient.BulkUpdate = func(ctx context.Context, catalogTypeID string, entries []client.PartialEntryPayloadV3, updateAttributes *[]string) error {
+					return &client.HTTPError{StatusCode: 413, Body: `{"type":"payload_too_large"}`}
+				}
+			})
+
+			It("fails", func() {
+				Expect(reconcile()).To(MatchError(ContainSubstring("unable to bulk update 250 catalog entries: status 413")))
+			})
+		})
 	})
 
 	When("an existing entry has an empty array attribute and source has no value", func() {
@@ -784,6 +818,36 @@ var _ = Describe("Entries", func() {
 				Expect(deletedEntries).NotTo(ContainElement("entry-old-7"))
 				Expect(bulkArchiveBatches).To(HaveLen(2))
 				Expect(bulkArchiveBatches[1]).To(HaveLen(50))
+			})
+		})
+
+		When("the API rejects upserts of more than 100 entries as too large", func() {
+			BeforeEach(func() {
+				upsert := mockClient.BulkUpsert
+				mockClient.BulkUpsert = func(ctx context.Context, catalogTypeID string, payloads []client.CatalogCreateEntryPayloadV3) error {
+					if len(payloads) > 100 {
+						return &client.HTTPError{StatusCode: 413, Body: `{"type":"payload_too_large"}`}
+					}
+
+					return upsert(ctx, catalogTypeID, payloads)
+				}
+			})
+
+			It("splits each batch until the API accepts it", func() {
+				mustReconcile()
+
+				Expect(createdEntries).To(BeEmpty())
+				Expect(lo.Map(bulkUpsertBatches, func(batch []client.CatalogCreateEntryPayloadV3, _ int) int {
+					return len(batch)
+				})).To(Equal([]int{62, 63, 62, 63, 50}))
+			})
+
+			It("creates only the half with an invalid entry one at a time", func() {
+				failExternalIDs["ext-0"] = true
+
+				err := reconcile()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(createdEntries).To(HaveLen(62))
 			})
 		})
 
