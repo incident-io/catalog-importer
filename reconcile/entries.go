@@ -284,54 +284,58 @@ func Entries(ctx context.Context, logger kitlog.Logger, cl EntriesClient, output
 			onStart(len(toUpdate))
 		}
 
-		batches := lo.Chunk(toUpdate, bulkUpdateBatchSize)
-
 		// Compute updateAttributes once (same for all batches)
 		updateAttributes := lo.ToPtr(lo.Map(attributesToUpdate, func(attr *output.Attribute, _ int) string { return attr.ID }))
 
-		// Process batches SEQUENTIALLY (no pool) to respect rate limits
-		// The client's retry logic will handle 429s automatically
-		for _, batch := range batches {
-			logger.Log("msg", fmt.Sprintf("bulk updating %d catalog entries", len(batch)))
-
-			err := bulkUpdateSplittingOversized(ctx, logger, cl, catalogType.Id, batch, updateAttributes)
-			if err != nil {
-				return errors.Wrap(err, fmt.Sprintf("unable to bulk update %d catalog entries", len(batch)))
-			}
-
-			logger.Log("msg", "bulk updated catalog entries", "count", len(batch))
-
-			// Call progress callback for each entry in the batch
-			if onProgress := progress.OnUpdateProgress; onProgress != nil {
-				for range batch {
-					onProgress()
-				}
-			}
+		count, err := bulkUpdateInBatches(ctx, logger, cl, catalogType.Id, toUpdate, bulkUpdateBatchSize, updateAttributes, progress.OnUpdateProgress)
+		if err != nil {
+			return errors.Wrap(err, fmt.Sprintf("unable to bulk update %d catalog entries", count))
 		}
 	}
 
 	return nil
 }
 
-// bulkUpdateSplittingOversized updates a batch of entries. The API has a limit on the size
-// of a request body, and a batch of entries with large attribute values can go over it:
-// the API then answers 413, and we send each half of the batch as its own request.
+// bulkUpdateInBatches updates entries in batches of up to maxCount, one batch at a time:
+// the bulk endpoints are rate limited, and the client retries a 429 on its own.
 //
-// A bulk update is all or nothing for one request only. If a later half fails, the halves
-// before it stay updated, the same as the batches before a failed batch.
-func bulkUpdateSplittingOversized(ctx context.Context, logger kitlog.Logger, cl EntriesClient, catalogTypeID string, batch []client.PartialEntryPayloadV3, updateAttributes *[]string) error {
-	err := cl.BulkUpdate(ctx, catalogTypeID, batch, updateAttributes)
-	if !client.HasStatus(err, http.StatusRequestEntityTooLarge) || len(batch) < 2 {
-		return err
+// The API has a limit on the size of a request body, and a batch of entries with large
+// attribute values can go over it. The API then answers 413, and we send that batch and
+// the batches after it with fewer entries (see bodyBudget).
+//
+// A bulk update is all or nothing for one request only: the batches before a failed batch
+// stay updated. On an error, count is the number of entries in the batch that failed.
+func bulkUpdateInBatches(ctx context.Context, logger kitlog.Logger, cl EntriesClient, catalogTypeID string, entries []client.PartialEntryPayloadV3, maxCount int, updateAttributes *[]string, onProgress func()) (count int, err error) {
+	budget := &bodyBudget{}
+	for len(entries) > 0 {
+		batch := takeBatch(entries, maxCount, budget.limit())
+
+		logger.Log("msg", fmt.Sprintf("bulk updating %d catalog entries", len(batch)))
+		err := cl.BulkUpdate(ctx, catalogTypeID, batch, updateAttributes)
+		if client.HasStatus(err, http.StatusRequestEntityTooLarge) && len(batch) > 1 {
+			size := batchSize(batch)
+			budget.reject(size)
+			logger.Log("msg", "bulk update is too large for one request, sending smaller batches", "count", len(batch), "bytes", size)
+			continue
+		}
+		if err != nil {
+			return len(batch), err
+		}
+		if budget.limit() != 0 {
+			budget.accept(batchSize(batch))
+		}
+
+		logger.Log("msg", "bulk updated catalog entries", "count", len(batch))
+		if onProgress != nil {
+			for range batch {
+				onProgress()
+			}
+		}
+
+		entries = entries[len(batch):]
 	}
 
-	logger.Log("msg", "bulk update is too large for one request, sending it as two", "count", len(batch))
-	half := len(batch) / 2
-	if err := bulkUpdateSplittingOversized(ctx, logger, cl, catalogTypeID, batch[:half], updateAttributes); err != nil {
-		return err
-	}
-
-	return bulkUpdateSplittingOversized(ctx, logger, cl, catalogTypeID, batch[half:], updateAttributes)
+	return 0, nil
 }
 
 // deleteEntries archives entries in batches through BulkArchive, falling back to one
@@ -408,8 +412,9 @@ func createEntries(ctx context.Context, logger kitlog.Logger, cl EntriesClient, 
 	}
 
 	errs := []error{}
-	for start := 0; start < len(payloads); start += bulkUpsertBatchSize {
-		batch := payloads[start:min(start+bulkUpsertBatchSize, len(payloads))]
+	budget := &bodyBudget{}
+	for start := 0; start < len(payloads); {
+		batch := takeBatch(payloads[start:], bulkUpsertBatchSize, budget.limit())
 
 		logger.Log("msg", fmt.Sprintf("bulk upserting %d catalog entries", len(batch)))
 		err := cl.BulkUpsert(ctx, catalogTypeID, batch)
@@ -421,15 +426,17 @@ func createEntries(ctx context.Context, logger kitlog.Logger, cl EntriesClient, 
 			break
 		}
 		// The API has a limit on the size of a request body, and a batch of entries with large
-		// attribute values can go over it. Each half is its own batch, with all of the handling
-		// in this loop.
+		// attribute values can go over it. Send this batch and the batches after it with fewer
+		// entries (see bodyBudget).
 		if client.HasStatus(err, http.StatusRequestEntityTooLarge) && len(batch) > 1 {
-			logger.Log("msg", "bulk upsert is too large for one request, sending it as two", "count", len(batch))
-			half := len(batch) / 2
-			errs = append(errs,
-				createEntries(ctx, logger, cl, catalogTypeID, batch[:half], onProgress),
-				createEntries(ctx, logger, cl, catalogTypeID, batch[half:], onProgress))
+			size := batchSize(batch)
+			budget.reject(size)
+			logger.Log("msg", "bulk upsert is too large for one request, sending smaller batches", "count", len(batch), "bytes", size)
 			continue
+		}
+		start += len(batch)
+		if err == nil && budget.limit() != 0 {
+			budget.accept(batchSize(batch))
 		}
 		// A bulk upsert is all or nothing, so one invalid entry fails the whole batch. Create
 		// this batch one entry at a time instead, to create the others and report that entry.

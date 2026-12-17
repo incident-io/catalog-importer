@@ -103,19 +103,9 @@ func SyncedEntries(ctx context.Context, logger kitlog.Logger, cl EntriesClient, 
 	// can write that we didn't send, including ones set in the dashboard.
 	updateAttributes := lo.ToPtr(lo.Map(attributes, func(attr *output.Attribute, _ int) string { return attr.ID }))
 
-	// Process batches sequentially to respect rate limits.
-	for _, batch := range lo.Chunk(toUpdate, 100) {
-		logger.Log("msg", fmt.Sprintf("bulk updating %d catalog entries", len(batch)))
-
-		if err := bulkUpdateSplittingOversized(ctx, logger, cl, catalogType.Id, batch, updateAttributes); err != nil {
-			return unmatched, explainBulkUpdateError(err, catalogType, len(batch))
-		}
-
-		if onProgress := progress.OnUpdateProgress; onProgress != nil {
-			for range batch {
-				onProgress()
-			}
-		}
+	count, err := bulkUpdateInBatches(ctx, logger, cl, catalogType.Id, toUpdate, 100, updateAttributes, progress.OnUpdateProgress)
+	if err != nil {
+		return unmatched, explainBulkUpdateError(err, catalogType, count)
 	}
 
 	return unmatched, nil

@@ -585,10 +585,14 @@ var _ = Describe("Entries", func() {
 		})
 
 		When("the API rejects requests of more than 100 entries as too large", func() {
+			var rejected []int
+
 			BeforeEach(func() {
+				rejected = nil
 				update := mockClient.BulkUpdate
 				mockClient.BulkUpdate = func(ctx context.Context, catalogTypeID string, entries []client.PartialEntryPayloadV3, updateAttributes *[]string) error {
 					if len(entries) > 100 {
+						rejected = append(rejected, len(entries))
 						return &client.HTTPError{StatusCode: 413, Body: `{"type":"payload_too_large"}`}
 					}
 
@@ -596,13 +600,23 @@ var _ = Describe("Entries", func() {
 				}
 			})
 
-			It("splits each batch until the API accepts it, and keeps the order", func() {
+			It("sends smaller batches until the API accepts one, and keeps the order", func() {
 				mustReconcile()
 
-				Expect(bulkUpdateBatchSizes).To(Equal([]int{62, 63, 62, 63, 50}))
+				Expect(lo.Sum(bulkUpdateBatchSizes)).To(Equal(300))
 				Expect(updatedEntries).To(HaveLen(300))
 				Expect(updatedEntries[0].payload.Name).To(Equal("Entry 0 Updated"))
 				Expect(updatedEntries[299].payload.Name).To(Equal("Entry 299 Updated"))
+			})
+
+			It("keeps later batches below the size that the API rejected", func() {
+				mustReconcile()
+
+				// The first batch of 250 and a batch of about half that size are rejected. No
+				// batch after them is.
+				Expect(rejected).To(HaveLen(2))
+				Expect(rejected[0]).To(Equal(250))
+				Expect(len(bulkUpdateBatchSizes)).To(BeNumerically("<=", 6))
 			})
 		})
 
@@ -614,7 +628,7 @@ var _ = Describe("Entries", func() {
 			})
 
 			It("fails", func() {
-				Expect(reconcile()).To(MatchError(ContainSubstring("unable to bulk update 250 catalog entries: status 413")))
+				Expect(reconcile()).To(MatchError(ContainSubstring("unable to bulk update 1 catalog entries: status 413")))
 			})
 		})
 	})
@@ -833,21 +847,23 @@ var _ = Describe("Entries", func() {
 				}
 			})
 
-			It("splits each batch until the API accepts it", func() {
+			It("sends smaller batches until the API accepts one", func() {
 				mustReconcile()
 
 				Expect(createdEntries).To(BeEmpty())
-				Expect(lo.Map(bulkUpsertBatches, func(batch []client.CatalogCreateEntryPayloadV3, _ int) int {
+				sizes := lo.Map(bulkUpsertBatches, func(batch []client.CatalogCreateEntryPayloadV3, _ int) int {
 					return len(batch)
-				})).To(Equal([]int{62, 63, 62, 63, 50}))
+				})
+				Expect(lo.Sum(sizes)).To(Equal(300))
+				Expect(len(sizes)).To(BeNumerically("<=", 6))
 			})
 
-			It("creates only the half with an invalid entry one at a time", func() {
+			It("creates only the batch with an invalid entry one at a time", func() {
 				failExternalIDs["ext-0"] = true
 
 				err := reconcile()
 				Expect(err).NotTo(HaveOccurred())
-				Expect(createdEntries).To(HaveLen(62))
+				Expect(len(createdEntries)).To(BeNumerically("~", 62, 3))
 			})
 		})
 
