@@ -434,6 +434,24 @@ var _ = Describe("SourceBackstage", func() {
 			}))
 		})
 
+		It("lets Backstage compress the response by default", func() {
+			respondWith(http.StatusOK, `[]`)
+
+			_, err := s.Load(ctx, logger, client)
+			Expect(err).NotTo(HaveOccurred())
+			// With no header on the request, Go's HTTP transport asks for gzip.
+			Expect(backstageRequests[0].Header.Get("Accept-Encoding")).To(BeEmpty())
+		})
+
+		It("asks for an uncompressed response when compression is off", func() {
+			s.Compression = lo.ToPtr(false)
+			respondWith(http.StatusOK, `[]`)
+
+			_, err := s.Load(ctx, logger, client)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(backstageRequests[0].Header.Get("Accept-Encoding")).To(Equal("identity"))
+		})
+
 		It("accepts the /entities endpoint, and sends no filter when there is none", func() {
 			s.Endpoint = "https://example.com/api/catalog/entities"
 			s.Filter = ""

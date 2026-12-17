@@ -204,6 +204,11 @@ output instead. See [Expressions](expressions.md).
   in the order the filter names the kinds.
 - `stream`: set to `true` to load all matching entities in one request. Defaults to
   `false`. See [Large catalogs](#large-catalogs).
+- `compression`: set to `false` to ask Backstage for uncompressed responses. Defaults
+  to `true`. A compressed response is about 10 times smaller on the network, but the
+  Backstage server spends more time on the compression than on the response itself.
+  Turn it off when the network between the importer and Backstage is fast, for example
+  in the same cluster. It applies to the paged load and to `stream`.
 
 ### Large catalogs
 
@@ -232,6 +237,8 @@ Things to know before you turn it on:
 - `endpoint` stays as it is. The importer calls `/api/catalog/entities` on the same
   host, so that path must be reachable with the same credentials.
 - `page_size` and `parallel_kinds` have no effect.
+- Try `compression: false` too. In a test with 300,000 entities on a local network, the
+  stream took 25 seconds with compression and 4 seconds without it.
 - Older Backstage versions answer the same request, but build the whole response in
   memory first. If your Backstage is slow or runs out of memory, leave `stream` off.
 - A proxy or gateway in front of Backstage can have a limit on how long a response
