@@ -193,9 +193,10 @@ output instead. See [Expressions](expressions.md).
 
 ### Other parameters
 
-- `page_size`: how many entities to fetch per request. Defaults to 500. The importer
-  fetches one page at a time, so a larger page loads a large catalog in fewer requests.
-  Lower it if your Backstage instance is slow to answer, or rejects, a page this large.
+- `page_size`: how many entities to fetch per request. Defaults to 100. The importer
+  fetches one page at a time, so a larger page, such as 500, loads a large catalog in
+  fewer requests. Backstage has no maximum for this value. Lower it again if your
+  Backstage instance is slow to answer, or rejects, a page that large.
 - `parallel_kinds`: set to `true` to load a large catalog faster. Defaults to `false`.
   When the filter names several kinds, the importer then loads each kind as its own
   query, up to 6 at the same time. Each query keeps the other conditions of the filter.

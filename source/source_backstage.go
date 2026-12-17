@@ -85,9 +85,9 @@ func (s SourceBackstage) Load(ctx context.Context, logger kitlog.Logger, client 
 }
 
 // defaultPageSize is how many entities we ask Backstage for in each request. We page one
-// request at a time, so a small page makes a large catalog slow to load: 100,000 entities
-// took 1,000 requests at the previous default of 100.
-const defaultPageSize = 500
+// request at a time, so a large catalog loads faster with a larger page_size: 100,000
+// entities take 1,000 requests at this default.
+const defaultPageSize = 100
 
 // doRequest issues a single GET against the Backstage endpoint and decodes the JSON
 // response into out.

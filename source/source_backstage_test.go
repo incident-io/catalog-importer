@@ -72,7 +72,7 @@ var _ = Describe("SourceBackstage", func() {
 			Context("page size", func() {
 				When("no page size is specified", func() {
 					It("uses the default page size", func() {
-						Expect(backstageRequest.URL.Query().Get("limit")).To(Equal("500"))
+						Expect(backstageRequest.URL.Query().Get("limit")).To(Equal("100"))
 					})
 				})
 
@@ -153,7 +153,7 @@ var _ = Describe("SourceBackstage", func() {
 			Context("page size", func() {
 				When("no page size is specified", func() {
 					It("uses the default page size", func() {
-						Expect(backstageRequest.URL.Query().Get("limit")).To(Equal("500"))
+						Expect(backstageRequest.URL.Query().Get("limit")).To(Equal("100"))
 					})
 				})
 
