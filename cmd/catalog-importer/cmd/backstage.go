@@ -48,7 +48,7 @@ func (opt *BackstageOptions) Bind(cmd *kingpin.CmdClause) *BackstageOptions {
 	cmd.Flag("backstage-filter", "Backstage API filter for the entities to fetch. Defaults to the kinds in the Backstage template's kinds.libsonnet").
 		Envar("BACKSTAGE_FILTER").
 		StringVar(&opt.BackstageFilter)
-	cmd.Flag("backstage-page-size", "How many entities to fetch from Backstage per request. Defaults to the Backstage source's default").
+	cmd.Flag("backstage-page-size", "How many entities to fetch from Backstage per request. Defaults to 100. A larger value loads a large catalog in fewer requests").
 		Envar("BACKSTAGE_PAGE_SIZE").
 		IntVar(&opt.BackstagePageSize)
 	cmd.Flag("backstage-parallel-kinds", "Load each Backstage kind as its own query, at the same time. Faster for a large catalog, but puts more load on Backstage").
