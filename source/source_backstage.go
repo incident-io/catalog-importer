@@ -39,6 +39,12 @@ type SourceBackstage struct {
 	// A large catalog loads faster this way than through one request for each page.
 	Stream bool `json:"stream"`
 
+	// Compression says if Backstage may compress its responses. It is on by default.
+	// Compression makes a response about 10 times smaller on the network, but a Backstage
+	// server spends more time on it than on the response itself. Turn it off when the
+	// network between the importer and Backstage is fast.
+	Compression *bool `json:"compression"`
+
 	// Headers are sent as-is with every request, for when Backstage sits behind a proxy
 	// or gateway that wants its own credentials.
 	Headers map[string]Credential `json:"headers"`
@@ -136,6 +142,11 @@ func (s SourceBackstage) get(ctx context.Context, client *http.Client, token, re
 		}
 
 		req.Header.Add(header, fmt.Sprintf("Bearer %s", token))
+	}
+
+	if s.Compression != nil && !*s.Compression {
+		// Go's HTTP client asks for gzip unless the request names an encoding.
+		req.Header.Set("Accept-Encoding", "identity")
 	}
 
 	for name, value := range s.Headers {

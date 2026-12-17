@@ -23,7 +23,9 @@ type BackstageOptions struct {
 	BackstagePageSize int
 	BackstageParallel bool
 	BackstageStream   bool
-	DryRun            bool
+
+	BackstageCompression bool
+	DryRun               bool
 }
 
 func (opt *BackstageOptions) Bind(cmd *kingpin.CmdClause) *BackstageOptions {
@@ -60,6 +62,10 @@ func (opt *BackstageOptions) Bind(cmd *kingpin.CmdClause) *BackstageOptions {
 		Envar("BACKSTAGE_STREAM").
 		Default("false").
 		BoolVar(&opt.BackstageStream)
+	cmd.Flag("backstage-compression", "Let Backstage compress its responses. Turn it off (--no-backstage-compression) when the network to Backstage is fast: the Backstage server then answers faster").
+		Envar("BACKSTAGE_COMPRESSION").
+		Default("true").
+		BoolVar(&opt.BackstageCompression)
 	cmd.Flag("dry-run", "Only calculate the changes needed and print the diff, don't actually make changes").
 		Default("false").
 		BoolVar(&opt.DryRun)
@@ -110,6 +116,7 @@ func (opt *BackstageOptions) Run(ctx context.Context, logger kitlog.Logger) erro
 
 						ParallelKinds: opt.BackstageParallel,
 						Stream:        opt.BackstageStream,
+						Compression:   &opt.BackstageCompression,
 					},
 				},
 			}
